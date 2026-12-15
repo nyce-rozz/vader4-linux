@@ -1,0 +1,3 @@
+# Libera o acesso USB ao Flydigi Vader 4 Pro (modo XInput) para o usuário logado.
+# Só casa com controles cujo fabricante USB é "Flydigi", não com controles Xbox reais.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="045e", ATTR{idProduct}=="028e", ENV{ID_VENDOR}=="Flydigi", TAG+="uaccess"

@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+# Backups do controle: são do seu aparelho, não do projeto
+*.bin
+backups/
