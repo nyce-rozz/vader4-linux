@@ -6,7 +6,7 @@ import kotlin.test.*
 
 class PadSessionTest {
     private val pad = SimulatedPad(realTime = false)
-    private val session = PadSession(pad, silenceMs = 100)
+    private val session = PadSession(pad, silenceMs = 100, saveMs = 0)
     private val macro = Macro(Keys.M1, PlayMode.ONCE, 0, listOf(press(4, 0), release(4, 50)))
 
     /** Um cabo ruim: deixa o teste mexer no que vai e no que volta. */
@@ -25,7 +25,7 @@ class PadSessionTest {
     }
 
     @Test fun `controle que nao informa o perfil ativo nao trava`() {
-        val mute = PadSession(Wire(pad, out = { p -> p.takeIf { it[1].toInt() != 0x20 } }), silenceMs = 100)
+        val mute = PadSession(Wire(pad, out = { p -> p.takeIf { it[1].toInt() != 0x20 } }), silenceMs = 100, saveMs = 0)
         assertNull(mute.activeSlot())
     }
 
@@ -39,7 +39,7 @@ class PadSessionTest {
 
     @Test fun `leitura repete quando um pedaco se perde`() {
         var lost = false
-        val s = PadSession(Wire(pad, back = { p -> if (!lost && p[15].toInt() == 34 && p[16].toInt() == 40) { lost = true; null } else p }), silenceMs = 100)
+        val s = PadSession(Wire(pad, back = { p -> if (!lost && p[15].toInt() == 34 && p[16].toInt() == 40) { lost = true; null } else p }), silenceMs = 100, saveMs = 0)
         assertEquals(pad.profile(1), s.readProfile(1))
         assertTrue(lost)
     }
@@ -82,14 +82,27 @@ class PadSessionTest {
 
     @Test fun `avisa quando a conferencia nao bate`() {
         // O controle confirma, mas guarda outra coisa.
-        val s = PadSession(Wire(pad, out = { p -> if (p[1].toInt() == 36 && p[13].toInt() == 1) p.copyOf().also { it[5] = 7 } else p }), silenceMs = 100)
+        val s = PadSession(Wire(pad, out = { p -> if (p[1].toInt() == 36 && p[13].toInt() == 1) p.copyOf().also { it[5] = 7 } else p }), silenceMs = 100, saveMs = 0)
         val base = s.readProfile(0)
         val e = assertFailsWith<PadException> { s.apply(0, base, base.copy(config = base.config.remap(Keys.M1, Keys.RB))) {} }
         assertContains(e.message!!, "backup")
     }
 
+    @Test fun `avisa quando o controle aplica mas nao salva`() {
+        // Troca o comando que salva pelo que só aplica: a cópia temporária fica certa e a salva não.
+        val s = PadSession(Wire(pad, out = { p -> if (p[1].toInt() == 37) bytesOf(0xA5, 35, 0, 84, 0xA0, p[4].toInt(), 0, 0, 0, 0, 0, 0, 0, 0, 0) else p }), silenceMs = 100, saveMs = 0)
+        val base = s.readProfile(2)
+        assertFailsWith<PadException> { s.apply(2, base, base.copy(config = base.config.withMacro(macro))) {} }
+    }
+
+    @Test fun `termina no perfil que foi gravado`() {
+        val base = session.readProfile(3)
+        session.apply(3, base, base.copy(config = base.config.withMacro(macro))) {}
+        assertEquals(3, session.activeSlot())
+    }
+
     @Test fun `controle mudo da erro claro`() {
-        val s = PadSession(Wire(pad, out = { null }), silenceMs = 100)
+        val s = PadSession(Wire(pad, out = { null }), silenceMs = 100, saveMs = 0)
         assertFailsWith<PadException> { s.info() }
     }
 

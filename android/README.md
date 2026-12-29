@@ -14,14 +14,20 @@ Enquanto o app está conectado, os jogos não recebem os botões. Para voltar a 
 ## Limites
 
 - Até 5 macros por perfil, dividindo cerca de 130 passos. Apertar e soltar um botão são dois passos. A precisão é de 10 ms.
-- Só modo XInput por cabo. Bluetooth não funciona.
+- A configuração só é gravada pelo cabo, em modo XInput. Veja [Bluetooth](#bluetooth).
 - O app só grava no modelo 105 (Vader 4 Pro). As macros só são editadas no formato de configuração 3.1.
+
+## Bluetooth
+
+O controle não aceita configuração por Bluetooth. No firmware 6.9.3.3, os comandos que chegam pelo Bluetooth LE (luz azul) alcançam o mapa de toque na tela, a vibração e a troca de modo, mas não a gravação dos perfis. No modo Xbox (luz branca) não há canal de configuração. O programa oficial também [não configura por Bluetooth](https://github.com/JochemKuipers/flydigi-spacestation-linux/blob/HEAD/docs/bluetooth.md).
+
+O que já está gravado é outra história: pelo código do firmware, macros e botões remapeados funcionam no Bluetooth com luz branca e não funcionam com luz azul. Isso ainda não foi testado em um controle real.
 
 ## O que foi testado
 
-O protocolo do perfil A, dos LEDs e do mapeamento de botões é o mesmo do app de Linux, testado em um controle real. O formato das macros e a gravação nos perfis B, X e Y vêm do [vader-studio](https://github.com/Jone-YIS/vader-studio), testado em um Vader 4 Pro com firmware 6.9.3.3. Neste app, esses dois recursos e a conexão USB do Android só foram testados com um controle simulado.
+O protocolo do perfil A, dos LEDs e do mapeamento de botões é o mesmo do app de Linux, testado em um controle real. O formato das macros vem do [vader-studio](https://github.com/Jone-YIS/vader-studio), testado em um Vader 4 Pro com firmware 6.9.3.3. A gravação nos perfis B, X e Y usa os mesmos comandos do perfil A com outro número de perfil, como o código desse firmware espera. Neste app, macros, perfis B, X e Y e a conexão USB do Android só foram testados com um controle simulado.
 
-Antes de cada gravação o app confere se o perfil ainda é o que ele leu, salva um backup e, depois de gravar, lê de volta para comparar.
+Antes de cada gravação o app confere se o perfil ainda é o que ele leu, salva um backup e, depois de gravar, lê de volta para comparar. Para ler o que ficou mesmo salvo, e não a cópia temporária em que o controle trabalha, ele passa por outro perfil antes da leitura.
 
 ## Compilar
 

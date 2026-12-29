@@ -26,12 +26,10 @@ object Protocol {
     const val ACTIVE_SLOT = 32
     const val READ_CONFIG = 33
     const val CONFIG_BLOCK = 34
-    const val START_CONFIG_SLOT = 35
     const val WRITE_CONFIG = 36
     const val START_CONFIG = 37
     const val READ_LED = 38
     const val LED_BLOCK = 39
-    const val START_LED_SLOT = 40
     const val WRITE_LED = 41
     const val START_LED = 42
 
@@ -49,7 +47,7 @@ object Protocol {
 }
 
 /** Conversa com o controle. Não é para uso simultâneo: chame sempre da mesma thread. */
-class PadSession(private val link: Link, private val silenceMs: Int = 1500) {
+class PadSession(private val link: Link, private val silenceMs: Int = 1500, private val saveMs: Long = 500) {
     /** Último estado dos botões que o controle mandou, um bit por botão. */
     var lastButtons = 0
         private set
@@ -82,7 +80,7 @@ class PadSession(private val link: Link, private val silenceMs: Int = 1500) {
         repeat(2) {
             if (!current.config.sameSettings(wanted.config)) writeConfig(slot, wanted.config.toByteArray())
             if (current.lighting != wanted.lighting) writeLighting(slot, wanted.lighting.toByteArray())
-            val saved = readProfile(slot)
+            val saved = readSaved(slot)
             if (saved.sameSettings(wanted)) return saved
         }
         throw PadException("O controle guardou algo diferente do que foi enviado. Restaure o backup feito agora há pouco, na aba Mais.")
@@ -94,21 +92,22 @@ class PadSession(private val link: Link, private val silenceMs: Int = 1500) {
         return if (noteButtons(p)) lastButtons else null
     }
 
-    // O perfil 0 usa os comandos testados pelo app de Linux. Os outros usam a forma
-    // que carrega o número do perfil, testada no Vader 4 Pro pelo vader-studio.
-    private fun writeConfig(slot: Int, data: ByteArray) = writeBlocks(
-        data,
-        if (slot == 0) Protocol.packet(Protocol.START_CONFIG, 84, 0xA0, 0) else Protocol.packet(Protocol.START_CONFIG_SLOT, 0, 84, 0xA0, slot),
-        setOf(Protocol.START_CONFIG, Protocol.START_CONFIG_SLOT),
-        Protocol.WRITE_CONFIG,
-    )
+    /**
+     * O que está salvo em [slot], e não a cópia temporária em que o controle trabalha:
+     * ele só relê a memória permanente quando troca de perfil.
+     */
+    private fun readSaved(slot: Int): Profile {
+        Thread.sleep(saveMs) // trocar antes de ele terminar de salvar perderia a gravação
+        readProfile((slot + 1) % Protocol.SLOTS)
+        return readProfile(slot)
+    }
 
-    private fun writeLighting(slot: Int, data: ByteArray) = writeBlocks(
-        data,
-        if (slot == 0) Protocol.packet(Protocol.START_LED, 0, 50) else Protocol.packet(Protocol.START_LED_SLOT, 0, 50, 0xA0, slot),
-        setOf(Protocol.START_LED, Protocol.START_LED_SLOT),
-        Protocol.WRITE_LED,
-    )
+    // Os comandos 35 e 40 também começam uma gravação, mas ela some ao trocar de perfil ou desligar.
+    private fun writeConfig(slot: Int, data: ByteArray) =
+        writeBlocks(data, Protocol.START_CONFIG, Protocol.packet(Protocol.START_CONFIG, data.size / BLOCK, 0xA0, slot), Protocol.WRITE_CONFIG)
+
+    private fun writeLighting(slot: Int, data: ByteArray) =
+        writeBlocks(data, Protocol.START_LED, Protocol.packet(Protocol.START_LED, slot, data.size / BLOCK), Protocol.WRITE_LED)
 
     private fun readBlocks(request: Int, reply: Int, slot: Int, size: Int): ByteArray {
         val count = size / BLOCK
@@ -128,9 +127,9 @@ class PadSession(private val link: Link, private val silenceMs: Int = 1500) {
         throw PadException("A leitura do controle ficou incompleta. Reconecte o cabo e tente de novo.")
     }
 
-    private fun writeBlocks(data: ByteArray, start: ByteArray, startAcks: Set<Int>, dataCmd: Int) {
+    private fun writeBlocks(data: ByteArray, startCmd: Int, start: ByteArray, dataCmd: Int) {
         drain()
-        ask(start) { cmd(it) in startAcks }
+        ask(start) { cmd(it) == startCmd }
             ?: throw PadException("O controle não aceitou a gravação. Confira o cabo e tente de novo.")
         for (i in 0 until data.size / BLOCK) {
             val p = ByteArray(15)

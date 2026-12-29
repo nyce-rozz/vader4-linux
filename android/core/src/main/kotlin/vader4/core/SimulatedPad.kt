@@ -1,38 +1,65 @@
 package vader4.core
 
-/** Um Vader 4 Pro de mentira, para a demonstração do app e para os testes. */
+/**
+ * Um Vader 4 Pro de mentira, para a demonstração do app e para os testes.
+ *
+ * Como o de verdade, ele trabalha numa cópia temporária do perfil em uso. Pedir outro perfil
+ * joga a cópia fora e carrega o que está salvo, e só alguns comandos de gravação salvam a cópia.
+ */
 class SimulatedPad(private val realTime: Boolean = true) : Link {
     private val configs = Array(Protocol.SLOTS) { sampleConfig(it) }
     private val lights = Array(Protocol.SLOTS) { sampleLighting(it) }
     private val replies = ArrayDeque<ByteArray>()
-    private var writing = 0
+    private var configSlot = 0
+    private var lightSlot = 0
+    private var liveConfig = configs[0].copyOf()
+    private var liveLight = lights[0].copyOf()
+    private var saves = false
     private var reported = 0
 
     /** Botões apertados agora, um bit por botão. */
     @Volatile var buttons = 0
 
+    /** O que está salvo no perfil, e continua lá depois de desligar. */
     fun profile(slot: Int) = Profile(PadConfig.of(configs[slot]), PadLighting.of(lights[slot]))
 
     fun setProfile(slot: Int, p: Profile) {
         configs[slot] = p.config.toByteArray()
         lights[slot] = p.lighting.toByteArray()
+        if (slot == configSlot) liveConfig = configs[slot].copyOf()
+        if (slot == lightSlot) liveLight = lights[slot].copyOf()
+    }
+
+    private fun useConfig(slot: Int) {
+        if (slot != configSlot) liveConfig = configs[slot].copyOf()
+        configSlot = slot
+    }
+
+    private fun useLight(slot: Int) {
+        if (slot != lightSlot) liveLight = lights[slot].copyOf()
+        lightSlot = slot
     }
 
     override fun write(packet: ByteArray) {
         fun arg(i: Int) = packet[2 + i].toInt() and 0xFF
         when (val cmd = packet[1].toInt() and 0xFF) {
             Protocol.INFO -> reply(cmd, Protocol.VADER_4_PRO, 0, 0, 0, 0, 0x59, 0x69)
-            Protocol.ACTIVE_SLOT -> reply(cmd, 0)
-            Protocol.READ_CONFIG -> sendBlocks(Protocol.CONFIG_BLOCK, configs[arg(0)])
-            Protocol.READ_LED -> sendBlocks(Protocol.LED_BLOCK, lights[arg(0)])
-            Protocol.START_CONFIG -> { writing = arg(2); reply(cmd) }
-            Protocol.START_CONFIG_SLOT, Protocol.START_LED_SLOT -> { writing = arg(3); reply(cmd) }
-            Protocol.START_LED -> { writing = arg(0); reply(cmd) }
+            Protocol.ACTIVE_SLOT -> reply(cmd, configSlot)
+            Protocol.READ_CONFIG -> { useConfig(arg(0)); sendBlocks(Protocol.CONFIG_BLOCK, liveConfig) }
+            Protocol.READ_LED -> { useLight(arg(0)); sendBlocks(Protocol.LED_BLOCK, liveLight) }
+            Protocol.START_CONFIG -> { useConfig(arg(2)); saves = true; reply(cmd) }
+            Protocol.START_LED -> { useLight(arg(0)); saves = true; reply(cmd) }
+            TRY_CONFIG -> { useConfig(arg(3)); saves = false; reply(cmd) }
+            TRY_LED -> { useLight(arg(3)); saves = false; reply(cmd) }
             Protocol.WRITE_CONFIG, Protocol.WRITE_LED -> {
-                val target = if (cmd == Protocol.WRITE_CONFIG) configs[writing] else lights[writing]
+                val isConfig = cmd == Protocol.WRITE_CONFIG
+                val live = if (isConfig) liveConfig else liveLight
                 val block = arg(11)
-                packet.copyInto(target, block * 10, 2, 12)
-                if (cmd == Protocol.WRITE_CONFIG && block == 83) target[225]++ // o controle conta as gravações
+                packet.copyInto(live, block * 10, 2, 12)
+                if (block == live.size / 10 - 1) {
+                    if (isConfig) live[225]++ // o controle conta as gravações
+                    if (saves) live.copyInto(if (isConfig) configs[configSlot] else lights[lightSlot])
+                }
                 reply(cmd, block + 1, *IntArray(10) { arg(it) })
             }
         }
@@ -71,6 +98,10 @@ class SimulatedPad(private val realTime: Boolean = true) : Link {
     }
 
     private companion object {
+        // Aplicam na hora, mas não salvam.
+        const val TRY_CONFIG = 35
+        const val TRY_LED = 40
+
         fun sampleConfig(slot: Int): ByteArray {
             val b = ByteArray(PadConfig.SIZE)
             b[0] = 1
