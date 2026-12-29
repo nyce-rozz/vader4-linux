@@ -18,4 +18,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(SystemBarStyle.dark(clear), SystemBarStyle.dark(clear))
         setContent { VaderTheme { App(vm) } }
     }
+
+    override fun onResume() {
+        super.onResume()
+        vm.refresh()
+    }
 }

@@ -10,12 +10,18 @@ import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.File
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -31,14 +37,15 @@ import vader4.core.MacroRecorder
 import vader4.core.MacroTrack
 import vader4.core.PadException
 import vader4.core.PadInfo
+import vader4.core.PadLighting
 import vader4.core.PadSession
+import vader4.core.PhoneProfiles
 import vader4.core.PlayMode
 import vader4.core.Press
 import vader4.core.Profile
 import vader4.core.Protocol
 import vader4.core.SimulatedPad
-import java.io.File
-import java.util.concurrent.Executors
+import vader4.core.WirelessEngine
 
 /** A macro aberta na tela de edição. [original] é o botão dela no perfil, ou nulo se é nova. */
 data class MacroEdit(
@@ -66,12 +73,22 @@ data class UiState(
     val error: String? = null,
     val backups: List<Backup> = emptyList(),
     val editor: MacroEdit? = null,
+    /** O passo a passo do Bluetooth está aberto. */
+    val pairing: Boolean = false,
+    val setup: Setup = Setup(),
+    /** Ligado por Bluetooth: os perfis ficam no celular, que é quem toca as macros. Cada mudança vale na hora. */
+    val wireless: Boolean = false,
+    val engine: WirelessEngine.State = WirelessEngine.State.WAITING,
+    val engineProblem: String? = null,
 ) {
-    val ready get() = info != null
+    val ready get() = info != null || wireless
     val profile get() = draft[slot]
     val led get() = leds[slot]
-    fun dirty(s: Int = slot) = !draft[s].sameSettings(saved[s])
+    fun dirty(s: Int = slot) = !wireless && !draft[s].sameSettings(saved[s])
 }
+
+/** Os testes trocam por um celular simulado. */
+internal var openWireless: (Application) -> Wireless = ::ShizukuWireless
 
 class PadViewModel(app: Application) : AndroidViewModel(app) {
     private val usb = UsbPads(app)
@@ -85,6 +102,12 @@ class PadViewModel(app: Application) : AndroidViewModel(app) {
     private var demoInput: Job? = null
     @Volatile private var recording = false
 
+    private val wireless = openWireless(app)
+    private val phone = PhoneProfiles(File(app.filesDir, "bluetooth"))
+    private val prefs = app.getSharedPreferences("bluetooth", 0)
+    private var live: WirelessLink? = null
+    private var liveJob: Job? = null
+
     private val unplugged = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             if (link != null && !state.value.demo && usb.find() == null) release("O cabo foi desconectado.")
@@ -93,9 +116,92 @@ class PadViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         ContextCompat.registerReceiver(app, unplugged, IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        viewModelScope.launch {
+            // As macros ficaram ligadas da última vez: volta direto para elas assim que o Shizuku responder.
+            var resume = prefs.getBoolean(KEEP_ON, false)
+            wireless.setup.collect { setup ->
+                state.update { it.copy(setup = setup) }
+                if (resume && setup.helper == Setup.Helper.READY) {
+                    resume = false
+                    startWireless()
+                }
+            }
+        }
     }
 
-    // ---------- conexão ----------
+    // ---------- Bluetooth ----------
+
+    fun openPairing() {
+        wireless.refresh()
+        state.update { it.copy(pairing = true, error = null, message = null) }
+    }
+
+    fun closePairing() = state.update { it.copy(pairing = false, error = null) }
+
+    /** Voltou de outro app: o Shizuku pode ter sido instalado ou ligado. */
+    fun refresh() = wireless.refresh()
+
+    fun allowHelper() {
+        viewModelScope.launch {
+            try {
+                if (!wireless.askPermission()) state.update { it.copy(error = "Sem essa autorização, o app não consegue tocar macros por Bluetooth. Toque em Autorizar e aceite.") }
+                else state.update { it.copy(error = null) }
+            } catch (e: PadException) {
+                state.update { it.copy(error = e.message) }
+            }
+        }
+    }
+
+    fun startWireless() {
+        if (state.value.connecting != null || state.value.ready) return
+        state.update { it.copy(connecting = "Ligando as macros…", error = null) }
+        viewModelScope.launch {
+            try {
+                val opened = wireless.start()
+                val slot = phone.slot
+                val profiles = withContext(io) { phone.load() }.map { Profile(it, PHONE_LIGHTS) }
+                withContext(io) { opened.setConfig(profiles[slot].config) }
+                live = opened
+                prefs.edit().putBoolean(KEEP_ON, true).apply()
+                state.update { UiState(wireless = true, setup = it.setup, slot = slot, saved = profiles, draft = profiles, leds = profiles.map(::ledsOf)) }
+                liveJob = viewModelScope.launch { watch(opened) }
+            } catch (e: PadException) {
+                release(e.message)
+            }
+        }
+    }
+
+    private suspend fun watch(service: WirelessLink) = try {
+        coroutineScope {
+            launch {
+                var before = state.value.let { it.slot to it.draft }
+                state.filter { it.wireless }.map { it.slot to it.draft }.distinctUntilChanged().collect { (slot, profiles) ->
+                    val old = before
+                    before = slot to profiles
+                    withContext(io) {
+                        try {
+                            for (i in profiles.indices) if (profiles[i] != old.second[i]) phone.save(i, profiles[i].config)
+                            if (slot != old.first) phone.slot = slot
+                        } catch (e: PadException) {
+                            state.update { it.copy(error = e.message) }
+                        }
+                        service.setConfig(profiles[slot].config)
+                    }
+                }
+            }
+            launch {
+                while (true) {
+                    val (engine, problem) = withContext(io) { service.state() }
+                    state.update { it.copy(engine = engine, engineProblem = problem) }
+                    delay(1000)
+                }
+            }
+        }
+    } catch (e: PadException) {
+        release(e.message)
+    }
+
+    // ---------- cabo ----------
 
     fun connect() = start {
         val device = usb.find() ?: throw PadException(
@@ -112,7 +218,7 @@ class PadViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun start(demo: Boolean = false, open: suspend () -> Link) {
         if (state.value.connecting != null || state.value.ready) return
-        state.update { it.copy(connecting = "Procurando o controle…", error = null) }
+        state.update { it.copy(connecting = "Procurando o controle…", error = null, message = null) }
         viewModelScope.launch {
             try {
                 val opened = open()
@@ -134,7 +240,7 @@ class PadViewModel(app: Application) : AndroidViewModel(app) {
                         val keep = old.demo == demo && old.saved.size == profiles.size
                         val draft = profiles.mapIndexed { i, p -> if (keep && old.saved[i].sameSettings(p)) old.draft[i] else p }
                         UiState(
-                            info = info, demo = demo, activeSlot = active, slot = if (keep) old.slot else active ?: 0,
+                            setup = old.setup, info = info, demo = demo, activeSlot = active, slot = if (keep) old.slot else active ?: 0,
                             saved = profiles, draft = draft, leds = draft.map(::ledsOf), backups = backups, editor = old.editor.takeIf { keep },
                         )
                     }
@@ -145,20 +251,35 @@ class PadViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun disconnect() = release(if (state.value.demo) null else "Controle solto. Para jogar, desconecte e reconecte o cabo.")
+    fun disconnect() {
+        if (state.value.wireless) prefs.edit().putBoolean(KEEP_ON, false).apply()
+        val done = when {
+            state.value.demo -> null
+            state.value.wireless -> "Macros desligadas. O controle voltou ao normal."
+            else -> "Controle solto. Para jogar, desconecte e reconecte o cabo."
+        }
+        release(null)
+        state.update { it.copy(message = done) }
+    }
 
     private fun release(reason: String?) {
         recording = false
         demoInput?.cancel()
+        live?.close(stop = true)
+        live = null
+        liveJob?.cancel()
         val old = link
         link = null
         session = null
         if (old != null) CoroutineScope(io).launch { runCatching { old.close() } }
-        state.update { it.copy(connecting = null, info = null, busy = null, message = null, error = reason, editor = it.editor?.copy(recording = false, pressed = 0)) }
+        state.update { it.copy(connecting = null, info = null, wireless = false, busy = null, message = null, error = reason, editor = it.editor?.copy(recording = false, pressed = 0)) }
     }
 
     override fun onCleared() {
         getApplication<Application>().unregisterReceiver(unplugged)
+        live?.close(stop = false) // o serviço continua tocando as macros sem o app
+        live = null
+        wireless.release()
         release(null)
     }
 
@@ -293,10 +414,47 @@ class PadViewModel(app: Application) : AndroidViewModel(app) {
         st.copy(draft = st.draft.with(st.slot, st.profile.copy(config = st.profile.config.withoutMacro(key))), editor = null)
     }
 
+    /** De onde a gravação lê os botões: o cabo ou o serviço do Bluetooth. */
+    private interface Source {
+        /** O que já está apertado antes de começar. */
+        fun settle(): Int
+        fun next(each: (mask: Int, timeMs: Long) -> Unit)
+    }
+
+    private fun source(): Source? {
+        val s = session
+        val service = live
+        return when {
+            s != null -> object : Source {
+                override fun settle(): Int {
+                    // O que ficou na fila do cabo é passado: serve só para saber o que já está apertado.
+                    val settled = SystemClock.elapsedRealtime() + 150
+                    while (SystemClock.elapsedRealtime() < settled) s.readButtons(30)
+                    return s.lastButtons
+                }
+                override fun next(each: (Int, Long) -> Unit) {
+                    s.readButtons(50)?.let { each(it, SystemClock.elapsedRealtime()) }
+                }
+            }
+            service != null -> object : Source {
+                override fun settle(): Int = service.record().last().toInt()
+                override fun next(each: (Int, Long) -> Unit) {
+                    Thread.sleep(40)
+                    service.record().toList().chunked(2) { (time, mask) -> each(mask.toInt(), time) }
+                }
+            }
+            else -> null
+        }
+    }
+
     fun startRecording() {
-        val s = session ?: return
+        val from = source() ?: return
         val before = state.value.editor ?: return
         if (recording || state.value.busy != null) return
+        if (state.value.wireless && state.value.engine != WirelessEngine.State.ON) {
+            state.update { it.copy(editor = before.copy(error = "O controle não está conectado. Ligue-o com a luz azul e tente de novo.")) }
+            return
+        }
         val room = state.value.profile.config.freeSteps(ignoring = before.original)
         recording = true
         state.update { it.copy(editor = before.copy(recording = true, error = null)) }
@@ -305,18 +463,15 @@ class PadViewModel(app: Application) : AndroidViewModel(app) {
             var problem: String? = null
             var track = MacroTrack(emptyList())
             try {
-                // O que ficou na fila do cabo é passado: serve só para saber o que já está apertado.
-                val settled = SystemClock.elapsedRealtime() + 150
-                while (SystemClock.elapsedRealtime() < settled) s.readButtons(30)
-                val recorder = MacroRecorder(s.lastButtons, room)
+                val recorder = MacroRecorder(from.settle(), room)
                 val limit = SystemClock.elapsedRealtime() + MAX_RECORDING_MS
-                while (recording) {
-                    val mask = s.readButtons(50)
-                    val now = SystemClock.elapsedRealtime()
-                    if (now > limit) { problem = "A gravação parou em 1 minuto."; break }
-                    if (mask == null) continue
-                    if (!recorder.onButtons(mask, now)) { problem = "A memória de macros deste perfil encheu, então a gravação parou aqui."; break }
-                    state.update { st -> st.copy(editor = st.editor?.copy(pressed = mask)) }
+                while (recording && problem == null) {
+                    if (SystemClock.elapsedRealtime() > limit) { problem = "A gravação parou em 1 minuto."; break }
+                    from.next { mask, time ->
+                        if (problem != null) return@next
+                        if (!recorder.onButtons(mask, time)) problem = "A memória de macros deste perfil encheu, então a gravação parou aqui."
+                        state.update { st -> st.copy(editor = st.editor?.copy(pressed = mask)) }
+                    }
                 }
                 track = recorder.finish(SystemClock.elapsedRealtime())
             } catch (e: PadException) {
@@ -358,6 +513,10 @@ class PadViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         const val MAX_RECORDING_MS = 60_000L
         const val DEFAULT_RGB = 0x2F7BFF
+        const val KEEP_ON = "ligado"
+
+        /** Por Bluetooth o controle não aceita mudar os LEDs; no desenho eles ficam azuis, como no modo certo. */
+        val PHONE_LIGHTS = PadLighting.of(ByteArray(PadLighting.SIZE)).apply(LedSettings(LedMode.FIXED, DEFAULT_RGB, 80, 50))
 
         fun <T> List<T>.with(i: Int, value: T) = toMutableList().also { it[i] = value }
 

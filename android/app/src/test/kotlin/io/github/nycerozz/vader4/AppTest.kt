@@ -80,7 +80,7 @@ class AppTest {
 
     @Test fun `sem controle explica o que fazer`() {
         shot("01-conectar")
-        ui.onNodeWithText("Conectar").performScrollTo().performClick()
+        ui.onNodeWithText("Conectar pelo cabo").performScrollTo().performClick()
         wait { st.error != null }
         assertFalse(st.ready)
         ui.onNodeWithText("Não encontrei o Vader 4 Pro", substring = true).performScrollTo().assertIsDisplayed()

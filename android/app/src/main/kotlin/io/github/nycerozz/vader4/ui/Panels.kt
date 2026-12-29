@@ -162,7 +162,7 @@ fun MacrosPanel(st: UiState, vm: PadViewModel) {
     val room = config.macros.size < PadConfig.MAX_MACROS && config.freeSteps() >= 2
     if (config.macros.isEmpty()) {
         Text("Uma sequência inteira em um botão", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 6.dp))
-        Note("Grave a sequência apertando o próprio controle, ou monte botão por botão. A macro fica na memória do controle e funciona sem o app.")
+        Note("Grave a sequência apertando o próprio controle, ou monte botão por botão. " + if (st.wireless) "Ela funciona durante o jogo, mesmo com o app fechado." else "A macro fica na memória do controle e funciona sem o app.")
     }
     MainButton("Nova macro", { vm.newMacro() }, Modifier.fillMaxWidth(), room)
     if (config.macros.isNotEmpty()) {
@@ -246,6 +246,11 @@ fun MorePanel(st: UiState, vm: PadViewModel) {
     var asking by remember { mutableStateOf<Backup?>(null) }
     var leaving by remember { mutableStateOf(false) }
 
+    if (st.wireless) {
+        WirelessMore(vm)
+        return
+    }
+
     Text("Controle", style = MaterialTheme.typography.titleLarge)
     Note(if (st.demo) "Controle de demonstração. Nada aqui muda um controle de verdade." else "Vader 4 Pro, firmware ${st.info?.firmware}, por cabo USB.")
     SideButton(if (st.demo) "Sair da demonstração" else "Soltar o controle", {
@@ -265,9 +270,7 @@ fun MorePanel(st: UiState, vm: PadViewModel) {
         }
     }
 
-    Spacer(Modifier.height(10.dp))
-    Text("Sobre", style = MaterialTheme.typography.titleLarge)
-    Note("Projeto não oficial, sem ligação com a Flydigi. Código aberto sob a GPL-3.0 em github.com/nyce-rozz/vader4-linux. Protocolo baseado no flydigictl, de pipe01, e no vader-studio. Fonte Saira, sob a licença OFL.")
+    About()
 
     asking?.let { b ->
         AlertDialog(
@@ -285,6 +288,29 @@ fun MorePanel(st: UiState, vm: PadViewModel) {
         confirmButton = { TextButton({ leaving = false; vm.discardAll(); vm.disconnect() }) { Text("Sair sem gravar") } },
         dismissButton = { TextButton({ leaving = false }) { Text("Voltar") } },
     )
+}
+
+@Composable
+private fun WirelessMore(vm: PadViewModel) {
+    Text("Bluetooth", style = MaterialTheme.typography.titleLarge)
+    Note("As macros continuam funcionando com o app fechado. Elas param quando você desliga aqui ou quando o celular reinicia. Depois de reiniciar, inicie o Shizuku e abra este app.")
+    SideButton("Desligar macros", vm::disconnect, Modifier.fillMaxWidth())
+
+    Spacer(Modifier.height(10.dp))
+    Text("Se o jogo não responder", style = MaterialTheme.typography.titleLarge)
+    Note("O jogo recebe os botões por um controle chamado Microsoft X-Box 360 pad. Se ele deixar escolher, use esse. Feche e abra o jogo se ele já estava aberto quando você ligou as macros.")
+
+    Spacer(Modifier.height(10.dp))
+    Text("LEDs e perfis do controle", style = MaterialTheme.typography.titleLarge)
+    Note("Os perfis daqui ficam no celular e não mudam os do controle. Para mudar os LEDs ou gravar macros no próprio controle, desligue e conecte pelo cabo.")
+    About()
+}
+
+@Composable
+private fun About() {
+    Spacer(Modifier.height(10.dp))
+    Text("Sobre", style = MaterialTheme.typography.titleLarge)
+    Note("Projeto não oficial, sem ligação com a Flydigi. Código aberto sob a GPL-3.0 em github.com/nyce-rozz/vader4-linux. Protocolo baseado no flydigictl, de pipe01, e no vader-studio. O modo Bluetooth usa o Shizuku. Fonte Saira, sob a licença OFL.")
 }
 
 private fun whenText(b: Backup) = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, java.util.Locale.forLanguageTag("pt-BR")).format(Date(b.timeMs))

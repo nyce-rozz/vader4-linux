@@ -103,11 +103,7 @@ class SimulatedPad(private val realTime: Boolean = true) : Link {
         const val TRY_LED = 40
 
         fun sampleConfig(slot: Int): ByteArray {
-            val b = ByteArray(PadConfig.SIZE)
-            b[0] = 1
-            b[1] = 3
-            for (key in 0 until 32) b[13 + key * 3] = 0xFF.toByte()
-            b.fill(0xFF.toByte(), 230, 768)
+            val b = PadConfig.blank().toByteArray()
             b[770] = Protocol.slotName(slot)[0].code.toByte()
             val blank = PadConfig.of(b)
             if (slot != 0) return blank.toByteArray()

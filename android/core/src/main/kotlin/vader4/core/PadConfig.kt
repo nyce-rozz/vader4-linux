@@ -138,6 +138,16 @@ class PadConfig private constructor(private val bytes: ByteArray) {
         private const val MACRO_UNITS = (MACROS_END - MACROS - MACRO_HEADER) / 4
         private const val INTERVALS = 820
 
+        /** Um perfil em que todo botão faz o padrão. */
+        fun blank(): PadConfig {
+            val b = ByteArray(SIZE)
+            b[0] = 1
+            b[1] = 3
+            for (key in 0 until 32) b[KEYMAP + key * 3] = UNMAPPED.toByte()
+            b.fill(0xFF.toByte(), MACROS, MACROS_END)
+            return PadConfig(b)
+        }
+
         fun of(bytes: ByteArray): PadConfig {
             if (bytes.size != SIZE) throw PadException("Configuração com ${bytes.size} bytes; o esperado é $SIZE.")
             return PadConfig(bytes.copyOf())

@@ -56,6 +56,7 @@ import kotlinx.coroutines.delay
 import vader4.core.LedMode
 import vader4.core.LedSettings
 import vader4.core.Protocol
+import vader4.core.WirelessEngine
 
 @Composable
 fun App(vm: PadViewModel) {
@@ -64,6 +65,7 @@ fun App(vm: PadViewModel) {
         val editor = st.editor
         var tab by rememberSaveable { mutableStateOf(Tab.BUTTONS) } // aqui para sobreviver à ida ao editor de macro
         when {
+            !st.ready && st.pairing -> Box(Modifier.safeDrawingPadding()) { Pairing(st, vm) }
             !st.ready -> Box(Modifier.safeDrawingPadding()) { Connect(st, vm) }
             editor != null -> Box(Modifier.safeDrawingPadding()) { MacroEditor(st, editor, vm) }
             else -> Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) { Home(st, vm, tab) { tab = it } }
@@ -85,23 +87,28 @@ private fun Connect(st: UiState, vm: PadViewModel) {
         Spacer(Modifier.height(28.dp))
         Text("Conecte seu Vader 4 Pro", style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
         Spacer(Modifier.height(10.dp))
-        Note("Ligue o controle no modo XInput e use um cabo USB até o celular. Enquanto o app estiver conectado, os jogos não recebem os botões.", Modifier.padding(horizontal = 8.dp))
-        st.error?.let {
+        Note("Por Bluetooth, o celular toca as macros durante o jogo. Pelo cabo, elas ficam gravadas no controle e dá para mudar os LEDs.", Modifier.padding(horizontal = 8.dp))
+        (st.error ?: st.message)?.let {
             Spacer(Modifier.height(18.dp))
-            Note(it, Modifier.fillMaxWidth().padding(horizontal = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }, Ink.alert)
+            Note(it, Modifier.fillMaxWidth().padding(horizontal = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }, if (st.error != null) Ink.alert else Ink.bone)
         }
         Spacer(Modifier.height(26.dp))
         if (st.connecting != null) {
-            Row(Modifier.heightIn(min = 112.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                Text(st.connecting, style = MaterialTheme.typography.titleMedium)
-            }
+            Working(st.connecting, Modifier.heightIn(min = 174.dp))
         } else {
-            MainButton("Conectar", vm::connect, Modifier.fillMaxWidth())
+            MainButton("Conectar por Bluetooth", vm::openPairing, Modifier.fillMaxWidth())
             Spacer(Modifier.height(12.dp))
-            SideButton("Explorar sem o controle", vm::demo, Modifier.fillMaxWidth())
+            SideButton("Conectar pelo cabo", vm::connect, Modifier.fillMaxWidth())
+            Spacer(Modifier.height(4.dp))
+            TextButton(vm::demo, Modifier.fillMaxWidth().heightIn(min = 50.dp)) { Text("Explorar sem o controle", style = MaterialTheme.typography.labelLarge, color = Ink.quiet) }
         }
     }
+}
+
+@Composable
+fun Working(text: String, modifier: Modifier = Modifier) = Row(modifier, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+    Text(text, style = MaterialTheme.typography.titleMedium)
 }
 
 enum class Tab(val label: String) { BUTTONS("Botões"), MACROS("Macros"), LEDS("LEDs"), MORE("Mais") }
@@ -120,6 +127,7 @@ private fun Home(st: UiState, vm: PadViewModel, tab: Tab, onTab: (Tab) -> Unit) 
         val wide = maxWidth > 680.dp
         Column(Modifier.fillMaxSize()) {
             Header(st)
+            if (st.engineProblem != null) Note(st.engineProblem, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }, Ink.alert)
             SlotTabs(st, vm::selectSlot)
             val pad: @Composable (Modifier) -> Unit = { m ->
                 Column(m, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -146,7 +154,7 @@ private fun Home(st: UiState, vm: PadViewModel, tab: Tab, onTab: (Tab) -> Unit) 
                 panel(Modifier.weight(1f).fillMaxWidth())
             }
             ApplyBar(st, vm)
-            NavBar(tab) {
+            NavBar(tab, if (st.wireless) Tab.entries - Tab.LEDS else Tab.entries) {
                 onTab(it)
                 if (it == Tab.LEDS) face = Face.FRONT else if (it != Tab.MORE) face = Face.BACK
             }
@@ -158,9 +166,17 @@ private fun Home(st: UiState, vm: PadViewModel, tab: Tab, onTab: (Tab) -> Unit) 
 @Composable
 private fun Header(st: UiState) = Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
     Text("Vader 4 Pro", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-    Box(Modifier.size(8.dp).background(if (st.demo) Ink.quiet else keyColor(vader4.core.Keys.A), CircleShape))
+    val live = keyColor(vader4.core.Keys.A)
+    val (color, text) = when {
+        st.demo -> Ink.quiet to "Demonstração"
+        !st.wireless -> live to "Conectado"
+        st.engine == WirelessEngine.State.ON -> live to "Macros ligadas"
+        st.engine == WirelessEngine.State.FAILED -> Ink.alert to "Macros paradas"
+        else -> Ink.quiet to "Esperando o controle"
+    }
+    Box(Modifier.size(8.dp).background(color, CircleShape))
     Spacer(Modifier.width(8.dp))
-    Text(if (st.demo) "Demonstração" else "Conectado", style = MaterialTheme.typography.labelMedium, color = Ink.quiet)
+    Text(text, style = MaterialTheme.typography.labelMedium, color = Ink.quiet)
 }
 
 @Composable
@@ -196,8 +212,8 @@ private fun ApplyBar(st: UiState, vm: PadViewModel) {
 }
 
 @Composable
-private fun NavBar(tab: Tab, onSelect: (Tab) -> Unit) = Row(Modifier.fillMaxWidth().background(Ink.raised).navigationBarsPadding().selectableGroup()) {
-    for (t in Tab.entries) {
+private fun NavBar(tab: Tab, tabs: List<Tab>, onSelect: (Tab) -> Unit) = Row(Modifier.fillMaxWidth().background(Ink.raised).navigationBarsPadding().selectableGroup()) {
+    for (t in tabs) {
         val on = t == tab
         Column(
             Modifier.weight(1f).selectable(on, role = Role.Tab) { onSelect(t) }.heightIn(min = 60.dp),
