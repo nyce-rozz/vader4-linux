@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Vader 4 Pro</string>
+    <color name="ground">#1D2029</color>
+    <style name="Theme.Vader4" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ground</item>
+    </style>
+</resources>

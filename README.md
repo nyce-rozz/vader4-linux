@@ -6,6 +6,8 @@ As configurações são gravadas **na memória do próprio controle**, como faz 
 
 > Projeto não oficial, sem ligação com a Flydigi. Use por sua conta e risco. O app faz backup automático da configuração do controle antes da primeira gravação.
 
+**No Android:** há também um app para celular, com macros, em [`android/`](android/README.md).
+
 ## O que funciona
 
 | Recurso | Estado |
@@ -16,7 +18,8 @@ As configurações são gravadas **na memória do próprio controle**, como faz 
 | Mapear C, Z, M1–M4 para A/B/X/Y/LB/RB/LT/RT/L3/R3/D-pad/Start/Select | ✅ testado |
 | Backup e restauração | ✅ |
 | LED respiração / gradiente / reativo | ❌ ainda não decifrado |
-| Turbo, macros, curvas de analógico e gatilho | ❌ ainda não |
+| Macros | ❌ só no [app de Android](android/README.md) |
+| Turbo, curvas de analógico e gatilho | ❌ ainda não |
 | Modo DInput, Switch ou Bluetooth | ❌ só modo **XInput com cabo USB** |
 
 Testado com firmware 6.9.5.9 (modelo 105) no Arch Linux.
